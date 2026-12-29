@@ -573,7 +573,7 @@
                 <h3>Need Help With Your SOP?</h3>
                 <p>Get a personalized, professionally written Statement of Purpose tailored to your academic goals and study destination.</p>
               </div>
-              <a class="cta-button" href="index.html#contact">Get Started Now <i class="bi bi-arrow-right"></i></a>
+              <a class="cta-button" href="/#contact">Get Started Now <i class="bi bi-arrow-right"></i></a>
             </div>
           </div>
 

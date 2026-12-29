@@ -52,31 +52,23 @@
    * Initialize stats loading on page load.
    */
   async function init() {
-    if (!window.NEPSOP_SUPABASE) {
-      console.warn('[NEPSOP] Supabase client not available, using fallback stats');
+    const { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } = window.NEPSOP_CONFIG || {};
+    if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
       updateStatsDisplay(FALLBACK);
       return;
     }
 
     try {
-      const { data, error } = await window.NEPSOP_SUPABASE
-        .from('site_stats')
-        .select('*')
-        .order('id', { ascending: true })
-        .limit(1)
-        .single();
-
-      if (error) throw error;
-
-      if (data) {
-        updateStatsDisplay({
-          years_experience: data.years_experience,
-          sops_delivered: data.sops_delivered,
-          assignments_delivered: data.assignments_delivered,
-        });
-      } else {
-        updateStatsDisplay(FALLBACK);
-      }
+      const endpoint = new URL('/rest/v1/site_stats', SUPABASE_URL);
+      endpoint.searchParams.set('select', Object.keys(FALLBACK).join(','));
+      endpoint.searchParams.set('order', 'id.asc');
+      endpoint.searchParams.set('limit', '1');
+      const response = await fetch(endpoint, {
+        headers: { apikey: SUPABASE_PUBLISHABLE_KEY },
+      });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const [stats] = await response.json();
+      updateStatsDisplay(stats || FALLBACK);
     } catch (err) {
       console.error('[NEPSOP] Failed to load stats from Supabase:', err);
       updateStatsDisplay(FALLBACK);

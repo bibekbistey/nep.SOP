@@ -45,7 +45,6 @@
   <link href="assets/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
   <link href="assets/vendor/bootstrap-icons/bootstrap-icons.css" rel="stylesheet">
   <link href="assets/vendor/aos/aos.css" rel="stylesheet">
-  <link href="assets/vendor/glightbox/css/glightbox.min.css" rel="stylesheet">
   <link href="assets/vendor/swiper/swiper-bundle.min.css" rel="stylesheet">
   <link
   rel="stylesheet"
@@ -128,14 +127,6 @@
   }
   </script>
 
-  <!-- Google Analytics 4 (GA4) -->
-  <script async src="https://www.googletagmanager.com/gtag/js?id=G-LBKF3DY60F"></script>
-  <script>
-    window.dataLayer = window.dataLayer || [];
-    function gtag() { dataLayer.push(arguments); }
-    gtag('js', new Date());
-    gtag('config', 'G-LBKF3DY60F');
-  </script>
 </head>
 
 <body>
@@ -678,7 +669,7 @@ DM on Instagram</a>
           <h2>Testimonials</h2>
         </div>
 
-        <div class="slides-3 swiper" data-aos="fade-up" data-aos-delay="100">
+        <div class="slides-3 swiper" data-swiper-src="assets/vendor/swiper/swiper-bundle.min.js" data-aos="fade-up" data-aos-delay="100">
           <div class="swiper-wrapper">
             <div class="swiper-slide">
               <div class="testimonial-wrap">
@@ -1676,28 +1667,16 @@ I proudly appreciate the work of nep.sop. The sop they wrote for me was amazing 
   <div id="preloader"></div>
 
   <!-- Vendor JS Files -->
-  <script src="assets/vendor/bootstrap/js/bootstrap.bundle.min.js"></script>
-  <script src="assets/vendor/aos/aos.js"></script>
-  <script src="assets/vendor/glightbox/js/glightbox.min.js"></script>
-  <script src="assets/vendor/swiper/swiper-bundle.min.js"></script>
-  <script src="assets/vendor/isotope-layout/isotope.pkgd.min.js"></script>
-  <script src="assets/vendor/purecounter/purecounter_vanilla.js"></script>
+  <script defer src="assets/vendor/bootstrap/js/bootstrap-collapse.min.js"></script>
+  <script defer src="assets/vendor/aos/aos.js"></script>
 
   <!-- Template Main JS File -->
-  <script src="assets/js/main.js"></script>
-  <script src="assets/js/analytics.js"></script>
+  <script defer src="assets/js/main.js?v=3"></script>
+  <script defer src="assets/js/analytics.js?v=2" data-ga4-id="G-LBKF3DY60F"></script>
 
-  <!-- Supabase JS -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
-
-  <!-- Config -->
-  <script src="assets/js/config.js"></script>
-
-  <!-- Supabase Client -->
-  <script src="assets/js/supabase.js"></script>
-
-  <!-- Public Stats Loader -->
-  <script src="assets/js/public-stats.js"></script>
+  <!-- Public homepage stats -->
+  <script defer src="assets/js/config.js"></script>
+  <script defer src="assets/js/public-stats.js?v=2"></script>
 
   <!-- JSON-LD FAQ Schema -->
   <script type="application/ld+json">

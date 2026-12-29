@@ -1,9 +1,9 @@
 /**
  * NEPSOP custom Google Analytics 4 (GA4) event tracking.
  *
- * Loaded on every public page, right after the official Google tag
- * (gtag.js) snippet that lives in each page's <head>. This file only
- * records CUSTOM events on top of that tag. Standard page_view and the
+ * Pages with data-ga4-id queue events immediately and load the Google tag
+ * after the page load. Other pages initialize the Google tag in their head.
+ * Standard page_view and the
  * GA4 "Enhanced Measurement" events (scroll, outbound click, site search,
  * video engagement, file download) are configured in the GA4 data-stream
  * settings, NOT in code — they must not be recreated here.
@@ -19,7 +19,29 @@
 (function () {
   'use strict';
 
-  // Pages without the Google tag (e.g. /admin/*) skip this file entirely.
+  var ga4Id = document.currentScript && document.currentScript.dataset.ga4Id;
+  if (ga4Id) {
+    window.dataLayer = window.dataLayer || [];
+    window.gtag = function () { window.dataLayer.push(arguments); };
+    window.gtag('js', new Date());
+    window.gtag('config', ga4Id);
+
+    window.addEventListener('load', function () {
+      function loadGoogleTag() {
+        var script = document.createElement('script');
+        script.async = true;
+        script.src = 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(ga4Id);
+        document.head.appendChild(script);
+      }
+
+      if ('requestIdleCallback' in window) {
+        window.requestIdleCallback(loadGoogleTag, { timeout: 2000 });
+      } else {
+        window.setTimeout(loadGoogleTag, 0);
+      }
+    }, { once: true });
+  }
+
   if (typeof window.gtag !== 'function') return;
 
   var pagePath = window.location.pathname;
