@@ -14,6 +14,7 @@
     page: 1,
     perPage: 6,
     filtersBound: false,
+    staticSlugs: null,
   };
 
   function formatDate(dateStr) {
@@ -201,7 +202,7 @@
         : `<div class="blog-card-image-placeholder"><i class="bi bi-journal-text"></i></div>`;
       const excerpt = truncateText(stripHtml(blog.excerpt || blog.content || ''), 150) || 'Explore practical advice and actionable insights for your academic journey.';
       const author = blog.author ? `<span class="blog-card-author"><i class="bi bi-person"></i> ${escapeHtml(blog.author)}</span>` : '';
-      const blogUrl = blog.slug
+      const blogUrl = blog.slug && (!blogState.staticSlugs || blogState.staticSlugs.has(blog.slug))
         ? `blogs/${encodeURIComponent(blog.slug)}.html`
         : `blog.html?id=${encodeURIComponent(blog.id)}`;
 
@@ -284,8 +285,10 @@
   async function loadBlogList(containerId, emptyMessage) {
     const container = document.getElementById(containerId);
     if (!container) return;
+    const hasStaticCards = !!container.querySelector('[data-static-blog-card]');
 
     if (!window.NEPSOP_SUPABASE) {
+      if (hasStaticCards) return;
       console.error('[NEPSOP] Supabase client is unavailable. Blog list cannot load.');
       container.innerHTML = `
         <div class="col-12">
@@ -299,17 +302,17 @@
       return;
     }
 
-    container.innerHTML = '<div class="col-12"><div class="text-center py-5"><div class="spinner-border text-danger" role="status"><span class="visually-hidden">Loading...</span></div></div></div>';
-
     try {
-      const { data, error } = await window.NEPSOP_SUPABASE
-        .from('blogs')
-        .select('*')
-        .eq('status', 'published')
-        .order('published_at', { ascending: false });
+      const [{ data, error }, manifest] = await Promise.all([
+        window.NEPSOP_SUPABASE.from('blogs').select('*').eq('status', 'published')
+          .order('published_at', { ascending: false }),
+        fetch('blogs/manifest.json').then((response) => response.ok ? response.json() : null)
+          .catch(() => null),
+      ]);
 
       if (error) throw error;
 
+      blogState.staticSlugs = manifest ? new Set(manifest.slugs) : null;
       blogState.blogs = data || [];
 
       if (!blogState.blogs.length) {
@@ -331,6 +334,7 @@
       renderBlogList();
     } catch (err) {
       console.error('[NEPSOP] Failed to load blogs:', err);
+      if (hasStaticCards) return;
       container.innerHTML = `
         <div class="col-12">
           <div class="blog-empty">
@@ -349,7 +353,7 @@
 
     wrap.innerHTML = related.map((blog) => {
       const category = getBlogCategory(blog);
-      const blogUrl = blog.slug
+      const blogUrl = blog.slug && (!blogState.staticSlugs || blogState.staticSlugs.has(blog.slug))
         ? `blogs/${encodeURIComponent(blog.slug)}.html`
         : `blog.html?id=${encodeURIComponent(blog.id)}`;
       const image = blog.featured_image
@@ -611,7 +615,6 @@
   }
 
   function init() {
-    bindFilters();
     loadBlogList('blogList', 'No blog posts published yet. Check back soon!');
   }
 
@@ -619,6 +622,7 @@
     init,
     loadBlogList,
     loadBlogDetail,
+    initStaticBlogDetail: buildTableOfContents,
     formatDate,
   };
 })();

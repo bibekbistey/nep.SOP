@@ -6,7 +6,8 @@
     "dev": "npx serve ."
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.112.4"
+    "@supabase/supabase-js": "^2.112.4",
+    "sharp": "^0.34.5"
   },
   "devDependencies": {
     "dotenv": "^17.4.2"
