@@ -6,15 +6,11 @@
   'use strict';
 
   const cfg = window.NEPSOP_CONFIG || {};
+  const url = cfg.SUPABASE_URL?.trim();
+  const key = cfg.SUPABASE_PUBLISHABLE_KEY?.trim();
+  if (!url || !key || !window.supabase?.createClient) return;
 
-  if (!cfg.SUPABASE_URL || !cfg.SUPABASE_PUBLISHABLE_KEY) {
-    console.error('[NEPSOP] Missing Supabase configuration. Check assets/js/config.js');
-  }
-
-  const client = window.supabase.createClient(
-    cfg.SUPABASE_URL || '',
-    cfg.SUPABASE_PUBLISHABLE_KEY || ''
-  );
+  const client = window.supabase.createClient(url, key);
 
   // Admin modules reference NEPSOP.supabase
   const NEPSOP = (window.NEPSOP = window.NEPSOP || {});
