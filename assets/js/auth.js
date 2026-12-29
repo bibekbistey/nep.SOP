@@ -11,6 +11,7 @@
    * Get the current Supabase session.
    */
   async function getSession() {
+    if (!NEPSOP.supabase) return null;
     const { data, error } = await NEPSOP.supabase.auth.getSession();
     if (error) {
       console.error('[NEPSOP Auth] getSession error:', error);

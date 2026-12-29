@@ -14,6 +14,7 @@
     page: 1,
     perPage: 6,
     filtersBound: false,
+    staticSlugs: null,
   };
 
   function formatDate(dateStr) {
@@ -194,6 +195,12 @@
     const startIndex = (blogState.page - 1) * blogState.perPage;
     const visibleBlogs = filteredBlogs.slice(startIndex, startIndex + blogState.perPage);
 
+    if (visibleBlogs[0].staticCard) {
+      container.replaceChildren(...visibleBlogs.map((blog) => blog.staticCard));
+      buildPagination(totalPages);
+      return;
+    }
+
     container.innerHTML = visibleBlogs.map((blog) => {
       const category = detectCategory(blog);
       const image = blog.featured_image
@@ -201,7 +208,7 @@
         : `<div class="blog-card-image-placeholder"><i class="bi bi-journal-text"></i></div>`;
       const excerpt = truncateText(stripHtml(blog.excerpt || blog.content || ''), 150) || 'Explore practical advice and actionable insights for your academic journey.';
       const author = blog.author ? `<span class="blog-card-author"><i class="bi bi-person"></i> ${escapeHtml(blog.author)}</span>` : '';
-      const blogUrl = blog.slug
+      const blogUrl = blog.slug && (!blogState.staticSlugs || blogState.staticSlugs.has(blog.slug))
         ? `blogs/${encodeURIComponent(blog.slug)}.html`
         : `blog.html?id=${encodeURIComponent(blog.id)}`;
 
@@ -285,8 +292,25 @@
     const container = document.getElementById(containerId);
     if (!container) return;
 
-    if (!window.NEPSOP_SUPABASE) {
-      console.error('[NEPSOP] Supabase client is unavailable. Blog list cannot load.');
+    const staticBlogs = Array.from(container.querySelectorAll('[data-static-blog-card]'), (card) => ({
+      title: card.querySelector('.blog-card-title')?.textContent.trim(),
+      excerpt: card.querySelector('.blog-card-body p')?.textContent.trim(),
+      staticCard: card,
+    }));
+    if (staticBlogs.length) {
+      blogState.blogs = staticBlogs;
+      bindFilters();
+    }
+
+    const client = window.NEPSOP_SUPABASE;
+    const result = client && await Promise.all([
+      client.from('blogs').select('*').eq('status', 'published').order('published_at', { ascending: false }),
+      fetch('blogs/manifest.json').then((response) => response.ok ? response.json() : null)
+        .catch(() => null),
+    ]).catch(() => null);
+
+    if (!result || result[0].error) {
+      if (staticBlogs.length) return;
       container.innerHTML = `
         <div class="col-12">
           <div class="blog-empty">
@@ -299,48 +323,27 @@
       return;
     }
 
-    container.innerHTML = '<div class="col-12"><div class="text-center py-5"><div class="spinner-border text-danger" role="status"><span class="visually-hidden">Loading...</span></div></div></div>';
+    const [{ data }, manifest] = result;
+    blogState.staticSlugs = manifest ? new Set(manifest.slugs) : null;
+    blogState.blogs = data || [];
 
-    try {
-      const { data, error } = await window.NEPSOP_SUPABASE
-        .from('blogs')
-        .select('*')
-        .eq('status', 'published')
-        .order('published_at', { ascending: false });
-
-      if (error) throw error;
-
-      blogState.blogs = data || [];
-
-      if (!blogState.blogs.length) {
-        container.innerHTML = `
-          <div class="col-12">
-            <div class="blog-empty">
-              <i class="bi bi-journal-text"></i>
-              <h3>No articles yet</h3>
-              <p>${escapeHtml(emptyMessage || 'No blog posts published yet. Check back soon!')}</p>
-            </div>
-          </div>
-        `;
-        const pagination = document.getElementById('blogPagination');
-        if (pagination) pagination.innerHTML = '';
-        return;
-      }
-
-      bindFilters();
-      renderBlogList();
-    } catch (err) {
-      console.error('[NEPSOP] Failed to load blogs:', err);
+    if (!blogState.blogs.length) {
       container.innerHTML = `
         <div class="col-12">
           <div class="blog-empty">
-            <i class="bi bi-exclamation-triangle"></i>
-            <h3>Unable to load articles</h3>
-            <p>Please try refreshing the page or check back later.</p>
+            <i class="bi bi-journal-text"></i>
+            <h3>No articles yet</h3>
+            <p>${escapeHtml(emptyMessage || 'No blog posts published yet. Check back soon!')}</p>
           </div>
         </div>
       `;
+      const pagination = document.getElementById('blogPagination');
+      if (pagination) pagination.innerHTML = '';
+      return;
     }
+
+    bindFilters();
+    renderBlogList();
   }
 
   function renderRelatedBlogs(related) {
@@ -349,7 +352,7 @@
 
     wrap.innerHTML = related.map((blog) => {
       const category = getBlogCategory(blog);
-      const blogUrl = blog.slug
+      const blogUrl = blog.slug && (!blogState.staticSlugs || blogState.staticSlugs.has(blog.slug))
         ? `blogs/${encodeURIComponent(blog.slug)}.html`
         : `blog.html?id=${encodeURIComponent(blog.id)}`;
       const image = blog.featured_image
@@ -469,7 +472,8 @@
     const id = params.get('id');
     const slug = params.get('slug');
 
-    if (!id && !slug) {
+    const client = window.NEPSOP_SUPABASE;
+    if ((!id && !slug) || !client) {
       showNotFound();
       return;
     }
@@ -479,7 +483,7 @@
     if (!container) return;
 
     try {
-      let query = window.NEPSOP_SUPABASE
+      let query = client
         .from('blogs')
         .select('*');
 
@@ -569,7 +573,7 @@
                 <h3>Need Help With Your SOP?</h3>
                 <p>Get a personalized, professionally written Statement of Purpose tailored to your academic goals and study destination.</p>
               </div>
-              <a class="cta-button" href="index.html#contact">Get Started Now <i class="bi bi-arrow-right"></i></a>
+              <a class="cta-button" href="/#contact">Get Started Now <i class="bi bi-arrow-right"></i></a>
             </div>
           </div>
 
@@ -611,7 +615,6 @@
   }
 
   function init() {
-    bindFilters();
     loadBlogList('blogList', 'No blog posts published yet. Check back soon!');
   }
 
@@ -619,6 +622,7 @@
     init,
     loadBlogList,
     loadBlogDetail,
+    initStaticBlogDetail: buildTableOfContents,
     formatDate,
   };
 })();

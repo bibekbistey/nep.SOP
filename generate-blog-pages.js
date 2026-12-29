@@ -7,17 +7,17 @@
  * - Generates a fully server-rendered static page at blogs/<slug>.html for every
  *   published article, so crawlers and AI agents can read article content without
  *   executing JavaScript (the JS-rendered blog.html?id= view remains as a fallback).
- * - Regenerates sitemap.xml (static pages + blog article URLs, with <lastmod>).
+ * - Regenerates sitemap.xml (static pages + blog article URLs, with article dates when available).
  * - Regenerates llms.txt with a machine-readable overview and article links.
  *
  * If Supabase env vars are missing (e.g. local dev without .env), blog generation
- * is skipped gracefully and only the static sitemap / llms.txt are refreshed.
+ * uses the checked-in article manifest and static pages.
  *
  * Usage: node generate-blog-pages.js   (also invoked by build.js)
  */
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const sharp = require('sharp');
 require('dotenv').config();
 
 const ROOT = __dirname;
@@ -67,6 +67,10 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+function scriptJson(value) {
+  return JSON.stringify(value).replace(/</g, '\\u003c');
+}
+
 function stripHtml(html) {
   return String(html || '')
     .replace(/<[^>]*>/g, ' ')
@@ -105,53 +109,60 @@ function detectCategory(blog) {
   return 'Tips & Guides';
 }
 
-/** Last commit date (ISO) for a file, falling back to file mtime. */
-function fileLastmod(file) {
-  try {
-    const out = execSync(`git log -1 --format=%cI -- "${file}"`, { cwd: ROOT, encoding: 'utf8' }).trim();
-    if (out) return out;
-  } catch (err) {
-    // git not available — fall through to mtime
-  }
-  try {
-    return new Date(fs.statSync(path.join(ROOT, file)).mtime).toISOString();
-  } catch (err) {
-    return '';
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Static sitemap entries (public, indexable pages)
 // ---------------------------------------------------------------------------
 
 const STATIC_PAGES = [
-  ['index.html', 1.0],
-  ['sop-writing-nepal.html', 0.9],
-  ['relationship-history-timeline.html', 0.7],
-  ['australia-sop.html', 0.8],
-  ['canada-sop.html', 0.8],
-  ['usa-sop.html', 0.8],
-  ['uk-sop.html', 0.8],
-  ['germany-sop.html', 0.8],
-  ['malta-sop.html', 0.8],
-  ['dependent-visa-sop.html', 0.8],
-  ['why-choose-nepsop.html', 0.6],
-  ['experienced-sop-writers.html', 0.6],
-  ['multi-country-sop-expertise.html', 0.6],
-  ['plagiarism-free-sop-writing.html', 0.6],
-  ['100-personalized-sop-writing.html', 0.6],
-  ['sop-revisions.html', 0.5],
-  ['sop-customer-support.html', 0.5],
-  ['contact.html', 0.5],
-  ['blogs.html', 0.5],
+  'index.html',
+  'sop-writing-nepal.html',
+  'relationship-history-timeline.html',
+  'australia-sop.html',
+  'canada-sop.html',
+  'usa-sop.html',
+  'uk-sop.html',
+  'germany-sop.html',
+  'malta-sop.html',
+  'dependent-visa-sop.html',
+  'why-choose-nepsop.html',
+  'experienced-sop-writers.html',
+  'multi-country-sop-expertise.html',
+  'plagiarism-free-sop-writing.html',
+  '100-personalized-sop-writing.html',
+  'sop-revisions.html',
+  'sop-customer-support.html',
+  'contact.html',
+  'blogs.html',
 ];
 
 // ---------------------------------------------------------------------------
 // Static blog page generation
 // ---------------------------------------------------------------------------
 
-function generateBlogPage(blog) {
-  const slug = blog.slug || slugify(blog.title) || String(blog.id);
+async function prepareFeaturedImage(blog, slug, mediaDir) {
+  const source = blog.featured_image || '';
+  if (!source) return {};
+  const inline = /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(source);
+  if (inline) {
+    const filename = `${slug}.webp`;
+    const image = await sharp(Buffer.from(inline[1], 'base64'))
+      .rotate()
+      .resize({ width: 1440, withoutEnlargement: true })
+      .webp({ quality: 82 })
+      .toFile(path.join(mediaDir, filename));
+    return {
+      url: `/blogs/media/${encodeURIComponent(filename)}`,
+      width: image.width,
+      height: image.height,
+      filename,
+    };
+  }
+
+  const url = new URL(source, SITE_URL);
+  return /^https?:$/.test(url.protocol) ? { url: url.href } : {};
+}
+
+function generateBlogPage(blog, slug, featured) {
   const url = `${SITE_URL}/blogs/${encodeURIComponent(slug)}.html`;
   const title = blog.title || 'Blog | nep.SOP';
   const description = stripHtml(blog.excerpt || '').slice(0, 155) || `${title} — insights from nep.SOP, Nepal's SOP writing agency.`;
@@ -161,23 +172,33 @@ function generateBlogPage(blog) {
   const updated = isoDate(blog.updated_at || blog.published_at || blog.created_at);
   const publishedFmt = formatDate(blog.published_at || blog.created_at);
   const updatedFmt = formatDate(blog.updated_at || blog.published_at || blog.created_at);
-  const image = blog.featured_image || LOGO_URL;
+  const image = featured.url ? new URL(featured.url, SITE_URL).href : LOGO_URL;
+  const authorType = /^(nep[.]?sop)(?: team)?$/i.test(author.trim()) ? 'Organization' : 'Person';
   const readTime = readingTime(blog);
-  const content = blog.content || '<p>No content available.</p>';
+  const isAustraliaDependentGuide = title.startsWith('Navigating Australia’s Student Dependent Visa Restrictions:');
+  let content = (blog.content || '').replace(
+    /^\s*<h1\b[^>]*>([\s\S]*?)<\/h1>/i,
+    (heading, text) => stripHtml(text) === title ? '' : heading
+  ).replace(/<(\/?)[Hh]1\b/g, '<$1h2');
+  if (isAustraliaDependentGuide) content = content.replace(/<(\/?)h4\b/gi, '<$1h2');
 
   // Build from the blog.html template so the design stays pixel-consistent.
   const template = fs.readFileSync(path.join(ROOT, 'blog.html'), 'utf8');
 
   let html = template;
 
+  const seoTitle = isAustraliaDependentGuide
+    ? 'Australia Dependent Visa Rules in 2026'
+    : title;
+
   // -- head meta -------------------------------------------------------------
   html = html.replace(
     /<title>[\s\S]*?<\/title>/,
-    `<title>${escapeHtml(title)} | nep.SOP Blog</title>`
+    () => `<title>${escapeHtml(seoTitle)} | nep.SOP Blog</title>`
   );
   html = html.replace(
     /<meta name="description" content="[^"]*">/,
-    `<meta name="description" content="${escapeHtml(description)}">`
+    () => `<meta name="description" content="${escapeHtml(description)}">`
   );
   html = html.replace(
     /<link rel="canonical" href="[^"]*">/,
@@ -185,7 +206,7 @@ function generateBlogPage(blog) {
   );
   html = html.replace(
     /<meta name="robots" content="[^"]*">/,
-    `<meta name="robots" content="index, follow">`
+    `<meta name="robots" content="index, follow, max-image-preview:large">`
   );
   html = html.replace(
     /<meta property="og:url" content="[^"]*">/,
@@ -193,28 +214,30 @@ function generateBlogPage(blog) {
   );
   html = html.replace(
     /<meta property="og:title" content="[^"]*">/,
-    `<meta property="og:title" content="${escapeHtml(title)}">`
+    () => `<meta property="og:title" content="${escapeHtml(title)}">`
   );
   html = html.replace(
     /<meta property="og:description" content="[^"]*">/,
-    `<meta property="og:description" content="${escapeHtml(description)}">`
+    () => `<meta property="og:description" content="${escapeHtml(description)}">`
   );
   html = html.replace(
     /<meta property="og:image" content="[^"]*">/,
-    `<meta property="og:image" content="${escapeHtml(image)}">`
+    () => `<meta property="og:image" content="${escapeHtml(image)}">`
   );
   html = html.replace(
     /<meta name="twitter:title" content="[^"]*">/,
-    `<meta name="twitter:title" content="${escapeHtml(title)}">`
+    () => `<meta name="twitter:title" content="${escapeHtml(title)}">`
   );
   html = html.replace(
     /<meta name="twitter:description" content="[^"]*">/,
-    `<meta name="twitter:description" content="${escapeHtml(description)}">`
+    () => `<meta name="twitter:description" content="${escapeHtml(description)}">`
   );
   html = html.replace(
     /<meta name="twitter:image" content="[^"]*">/,
-    `<meta name="twitter:image" content="${escapeHtml(image)}">`
+    () => `<meta name="twitter:image" content="${escapeHtml(image)}">`
   );
+
+  html = html.replace('property="og:type" content="website"', 'property="og:type" content="article"');
 
   // -- JSON-LD: BlogPosting + BreadcrumbList ---------------------------------
   const jsonLd = `
@@ -222,20 +245,21 @@ function generateBlogPage(blog) {
   {
     "@context": "https://schema.org",
     "@type": "BlogPosting",
-    "headline": ${JSON.stringify(title)},
-    "description": ${JSON.stringify(description)},
-    "image": ${JSON.stringify(image)},
-    "datePublished": ${JSON.stringify(published)},
-    "dateModified": ${JSON.stringify(updated)},
+    "headline": ${scriptJson(title)},
+    "description": ${scriptJson(description)},
+    "image": ${scriptJson(image)},
+    ${published ? `"datePublished": ${scriptJson(published)},` : ''}
+    ${updated ? `"dateModified": ${scriptJson(updated)},` : ''}
     "inLanguage": "en",
-    "articleSection": ${JSON.stringify(category)},
-    "author": { "@type": "Person", "name": ${JSON.stringify(author)} },
+    "articleSection": ${scriptJson(category)},
+    "author": { "@type": ${scriptJson(authorType)}, "name": ${scriptJson(author)} },
     "publisher": {
       "@type": "Organization",
+      "@id": "${SITE_URL}/#organization",
       "name": "nep.SOP",
-      "logo": { "@type": "ImageObject", "url": ${JSON.stringify(LOGO_URL)} }
+      "logo": { "@type": "ImageObject", "url": ${scriptJson(LOGO_URL)} }
     },
-    "mainEntityOfPage": ${JSON.stringify(url)},
+    "mainEntityOfPage": ${scriptJson(url)},
     "wordCount": ${String(content.replace(/<[^>]*>/g, ' ').split(/\s+/).filter(Boolean).length)}
   }
   </script>
@@ -244,28 +268,32 @@ function generateBlogPage(blog) {
     "@context": "https://schema.org",
     "@type": "BreadcrumbList",
     "itemListElement": [
-      { "@type": "ListItem", "position": 1, "name": "Home", "item": "${SITE_URL}/index.html" },
+      { "@type": "ListItem", "position": 1, "name": "Home", "item": "${SITE_URL}/" },
       { "@type": "ListItem", "position": 2, "name": "Blog", "item": "${SITE_URL}/blogs.html" },
-      { "@type": "ListItem", "position": 3, "name": ${JSON.stringify(title)}, "item": ${JSON.stringify(url)} }
+      { "@type": "ListItem", "position": 3, "name": ${scriptJson(title)}, "item": ${scriptJson(url)} }
     ]
   }
   </script>
   `;
-  html = html.replace('<!-- Google Analytics 4 (GA4) -->', jsonLd + '\n  <!-- Google Analytics 4 (GA4) -->');
+  html = html.replace('<!-- Google Analytics 4 (GA4) -->', () => jsonLd.trim() + '\n\n  <!-- Google Analytics 4 (GA4) -->');
 
   // -- breadcrumb -------------------------------------------------------------
   html = html.replace(
     /<span id="breadcrumbTitle">[\s\S]*?<\/span>/,
-    `<span>${escapeHtml(title)}</span>`
+    () => `<span>${escapeHtml(title)}</span>`
   );
 
   // -- article body -----------------------------------------------------------
-  const featuredImage = blog.featured_image
-    ? `<img src="${escapeHtml(blog.featured_image)}" alt="${escapeHtml(title)}" class="blog-detail-featured-img" loading="eager">`
+  const dimensions = featured.width ? ` width="${featured.width}" height="${featured.height}"` : '';
+  const featuredImage = featured.url
+    ? `<div class="blog-detail-featured-wrap"><img src="${escapeHtml(featured.url)}" alt="${escapeHtml(title)}" class="blog-detail-featured-img"${dimensions} loading="lazy"></div>`
+    : '';
+  const officialGuidance = isAustraliaDependentGuide
+    ? '<p>Check the Australian Department of Home Affairs <a href="https://immi.homeaffairs.gov.au/visas/getting-a-visa/visa-listing/changes-to-student-visa-application-rules-500-590/family-members">current Student visa family-member rules and exemptions</a> before applying.</p>'
     : '';
   const updatedMarkup =
     updatedFmt && updatedFmt !== publishedFmt
-      ? `<span><i class="bi bi-clock-history"></i> Last updated: ${escapeHtml(updatedFmt)}</span>`
+      ? `<span><i class="bi bi-clock-history"></i> Last updated: <time datetime="${updated}">${escapeHtml(updatedFmt)}</time></span>`
       : `<span><i class="bi bi-clock"></i> ${escapeHtml(readTime)}</span>`;
 
   const articleHtml = `
@@ -278,19 +306,19 @@ function generateBlogPage(blog) {
                 <p class="blog-detail-intro">${escapeHtml(stripHtml(blog.excerpt || ''))}</p>
                 <div class="blog-detail-meta">
                   <span><i class="bi bi-person"></i> By ${escapeHtml(author)}</span>
-                  <span><i class="bi bi-calendar3"></i> ${escapeHtml(publishedFmt)}</span>
+                  ${published ? `<span><i class="bi bi-calendar3"></i> <time datetime="${published}">${escapeHtml(publishedFmt)}</time></span>` : ''}
                   ${updatedMarkup}
                 </div>
               </div>
 
-              <div class="blog-detail-featured-wrap">${featuredImage}</div>
+              ${featuredImage}
 
               <div class="blog-detail-highlight">
-                <h3>Quick Takeaway</h3>
+                <h2>Quick Takeaway</h2>
                 <p>${escapeHtml(stripHtml(blog.excerpt || ''))}</p>
               </div>
 
-              <div class="blog-detail-content">${content}</div>
+              <div class="blog-detail-content">${officialGuidance}${content}</div>
 
               <div class="blog-detail-footer">
                 <div class="blog-detail-share">
@@ -308,7 +336,7 @@ function generateBlogPage(blog) {
                 <h3>Need Help With Your SOP?</h3>
                 <p>Get a personalized, professionally written Statement of Purpose tailored to your academic goals and study destination.</p>
               </div>
-              <a class="cta-button" href="../index.html#contact">Get Started Now <i class="bi bi-arrow-right"></i></a>
+              <a class="cta-button" href="/#contact">Get Started Now <i class="bi bi-arrow-right"></i></a>
             </div>
           </div>
 
@@ -326,19 +354,21 @@ function generateBlogPage(blog) {
   // Replace the JS-loaded detail wrapper with the static article.
   html = html.replace(
     /<div class="blog-detail-wrapper" id="blog-content">[\s\S]*?<\/div>\s*<\/div>\s*<\/section>/,
-    `<div class="blog-detail-wrapper">${articleHtml}</div>\n    </div>\n  </section>`
+    () => `<div class="blog-detail-wrapper">${articleHtml}</div>\n    </div>\n  </section>`
   );
 
-  // Remove Supabase runtime scripts + the JS detail loader (content is static).
+  // Keep the article enhancement script, without loading Supabase for static content.
   html = html.replace(
-    /  <!-- Supabase JS -->[\s\S]*?<\/script>\s*<\/script>\s*<\/script>\s*<\/script>\s*<\/script>\s*<\/script>\s*<\/script>[\s\S]*?<\/script>\s*<\/script>[\s\S]*?<\/script>/,
-    ''
+    /  <!-- Supabase JS -->[\s\S]*?<script src="assets\/js\/public-blogs\.js\?v=4"><\/script>/,
+    '  <script src="assets/js/public-blogs.js?v=4"></script>'
   );
+  html = html.replace('NEPSOP_PUBLIC.blogs.loadBlogDetail();', 'NEPSOP_PUBLIC.blogs.initStaticBlogDetail();');
+  html = html.replace("typeof NEPSOP_PUBLIC.blogs.loadBlogDetail", "typeof NEPSOP_PUBLIC.blogs.initStaticBlogDetail");
 
   // Fix relative asset paths (generated pages live one level deeper, in /blogs/).
   html = html.replace(/(href|src)="assets\//g, '$1="../assets/');
   html = html.replace(
-    /href="(?!https?:|#|mailto:|tel:|wa\.me|\.\.\/|assets\/)([^"]*\.html[^"]*)"/g,
+    /href="(?!https?:|\/|#|mailto:|tel:|wa\.me|\.\.\/|assets\/)([^"]*\.html[^"]*)"/g,
     'href="../$1"'
   );
 
@@ -352,28 +382,21 @@ function generateBlogPage(blog) {
 function generateSitemap(blogs) {
   const lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'];
 
-  for (const [file, priority] of STATIC_PAGES) {
+  for (const file of STATIC_PAGES) {
     const loc = file === 'index.html' ? `${SITE_URL}/` : `${SITE_URL}/${file}`;
-    const lastmod = fileLastmod(file);
-    lines.push('  <url>');
-    lines.push(`    <loc>${loc}</loc>`);
-    if (lastmod) lines.push(`    <lastmod>${lastmod.slice(0, 10)}</lastmod>`);
-    lines.push(`    <priority>${priority}</priority>`);
-    lines.push('  </url>');
+    lines.push(`  <url><loc>${loc}</loc></url>`);
   }
 
   for (const blog of blogs) {
-    const slug = blog.slug || slugify(blog.title) || String(blog.id);
-    const lastmod = isoDate(blog.updated_at || blog.published_at || blog.created_at);
+    const loc = `${SITE_URL}/blogs/${encodeURIComponent(blog.slug)}.html`;
     lines.push('  <url>');
-    lines.push(`    <loc>${SITE_URL}/blogs/${encodeURIComponent(slug)}.html</loc>`);
-    if (lastmod) lines.push(`    <lastmod>${lastmod.slice(0, 10)}</lastmod>`);
-    lines.push('    <priority>0.7</priority>');
+    lines.push(`    <loc>${loc}</loc>`);
+    if (blog.lastmod) lines.push(`    <lastmod>${blog.lastmod.slice(0, 10)}</lastmod>`);
     lines.push('  </url>');
   }
 
   lines.push('</urlset>');
-  return lines.join('\n');
+  return lines.join('\n') + '\n';
 }
 
 // ---------------------------------------------------------------------------
@@ -384,14 +407,15 @@ function generateLlmsTxt(blogs) {
   const lines = [];
   lines.push('# nep.SOP');
   lines.push('');
-  lines.push('> Professional Statement of Purpose (SOP) writing services in Nepal. nep.SOP writes personalized, plagiarism-free SOPs for university admission, student visas, scholarships, and more — for Australia, Canada, USA, UK, Germany, Malta, and dependent visas.');
+  lines.push('> nep.SOP provides online Statement of Purpose (SOP) writing and revision services for applicants in Nepal.');
   lines.push('');
   lines.push('## About');
   lines.push('');
-  lines.push(`nep.SOP is a Kathmandu-based SOP writing agency with ${'11,000+'} successful students. Every SOP is written from scratch, tailored to the applicant's academic background and the target university/visa requirements, and delivered with revisions and 24/7 support.`);
+  lines.push('The site explains its writing process and offers guides on university admissions, student visas, and dependent visas. Check current visa requirements with the relevant immigration authority.');
   lines.push('');
   lines.push('## Key Pages');
   lines.push('');
+  lines.push(`- [Home](${SITE_URL}/)`);
   lines.push('- [SOP Writing Services in Nepal](' + SITE_URL + '/sop-writing-nepal.html)');
   lines.push('- [Australia SOP](' + SITE_URL + '/australia-sop.html)');
   lines.push('- [Canada SOP](' + SITE_URL + '/canada-sop.html)');
@@ -414,8 +438,7 @@ function generateLlmsTxt(blogs) {
   lines.push('');
   lines.push('- [All Articles](' + SITE_URL + '/blogs.html)');
   for (const blog of blogs) {
-    const slug = blog.slug || slugify(blog.title) || String(blog.id);
-    lines.push(`- [${blog.title}](${SITE_URL}/blogs/${encodeURIComponent(slug)}.html)`);
+    lines.push(`- [${blog.title.replace(/[\[\]\r\n]/g, ' ')}](${SITE_URL}/blogs/${encodeURIComponent(blog.slug)}.html)`);
   }
   lines.push('');
   lines.push('## Contact');
@@ -431,58 +454,86 @@ function generateLlmsTxt(blogs) {
 // Main
 // ---------------------------------------------------------------------------
 
-async function main() {
-  let blogs = [];
-
-  if (!supabaseUrl || !supabaseKey) {
-    log('SUPABASE_URL / SUPABASE_PUBLISHABLE_KEY not set — skipping static blog generation (local dev).');
-  } else {
-    try {
-      const { createClient } = require('@supabase/supabase-js');
-      const supabase = createClient(supabaseUrl, supabaseKey);
-
-      const { data, error } = await supabase
-        .from('blogs')
-        .select('*')
-        .eq('status', 'published')
-        .order('published_at', { ascending: false });
-
-      if (error) throw error;
-      const publishedBlogs = data || [];
-      blogs = publishedBlogs.filter(isIndexableBlog);
-      const excludedCount = publishedBlogs.length - blogs.length;
-      log(`Fetched ${publishedBlogs.length} published blog(s); indexing ${blogs.length}${excludedCount ? ` (${excludedCount} excluded by quality checks)` : ''}.`);
-
-      const blogsDir = path.join(ROOT, 'blogs');
-      fs.mkdirSync(blogsDir, { recursive: true });
-
-      // Remove previously generated static pages so unpublished/deleted posts don't linger.
-      for (const file of fs.readdirSync(blogsDir)) {
-        if (file.endsWith('.html')) fs.unlinkSync(path.join(blogsDir, file));
-      }
-
-      const manifest = { slugs: [] };
-      for (const blog of blogs) {
-        const slug = blog.slug || slugify(blog.title) || String(blog.id);
-        const html = generateBlogPage(blog);
-        fs.writeFileSync(path.join(blogsDir, `${slug}.html`), html, 'utf8');
-        manifest.slugs.push(slug);
-        log(`Generated blogs/${slug}.html`);
-      }
-      fs.writeFileSync(path.join(blogsDir, 'manifest.json'), JSON.stringify(manifest), 'utf8');
-      log('Generated blogs/manifest.json');
-    } catch (err) {
-      console.error('[blog-gen] Static blog generation failed:', err.message);
-      process.exitCode = 1;
-    }
-  }
-
-  // Sitemap + llms.txt always refresh (static pages only when Supabase is unavailable).
-  fs.writeFileSync(path.join(ROOT, 'sitemap.xml'), generateSitemap(blogs), 'utf8');
-  log('Regenerated sitemap.xml');
-
-  fs.writeFileSync(path.join(ROOT, 'llms.txt'), generateLlmsTxt(blogs), 'utf8');
-  log('Regenerated llms.txt');
+function updateBlogIndex(articles) {
+  const file = path.join(ROOT, 'blogs.html');
+  const template = fs.readFileSync(file, 'utf8');
+  const cards = articles.map(({ slug, title, description }) => `
+        <div class="col-lg-4 col-md-6" data-static-blog-card>
+          <article class="blog-card">
+            <div class="blog-card-body">
+              <h2 class="blog-card-title"><a href="blogs/${encodeURIComponent(slug)}.html">${escapeHtml(title)}</a></h2>
+              <p>${escapeHtml(description)}</p>
+            </div>
+          </article>
+        </div>`).join('');
+  fs.writeFileSync(file, template.replace(
+    /<!-- Static articles start -->[\s\S]*?<!-- Static articles end -->/,
+    () => `<!-- Static articles start -->${cards}
+        <!-- Static articles end -->`
+  ));
 }
 
-main();
+async function main() {
+  const blogsDir = path.join(ROOT, 'blogs');
+  const manifestPath = path.join(blogsDir, 'manifest.json');
+  let articles;
+
+  if (!supabaseUrl || !supabaseKey) {
+    articles = JSON.parse(fs.readFileSync(manifestPath, 'utf8')).articles;
+    log(`Using ${articles.length} checked-in static blog(s).`);
+  } else {
+    const { createClient } = require('@supabase/supabase-js');
+    const supabase = createClient(supabaseUrl, supabaseKey);
+    const { data, error } = await supabase
+      .from('blogs')
+      .select('*')
+      .eq('status', 'published')
+      .order('published_at', { ascending: false });
+
+    if (error) throw error;
+    const blogs = (data || []).filter(isIndexableBlog);
+    const mediaDir = path.join(blogsDir, 'media');
+    fs.mkdirSync(mediaDir, { recursive: true });
+
+    const slugs = new Set();
+    const images = new Set();
+    articles = [];
+    for (const blog of blogs) {
+      const slug = blog.slug || slugify(blog.title) || String(blog.id);
+      if (/[\\/\u0000-\u001f]/.test(slug) || slugs.has(slug)) {
+        throw new Error('Published articles must have unique, single-segment slugs.');
+      }
+      slugs.add(slug);
+      const featured = await prepareFeaturedImage(blog, slug, mediaDir);
+      if (featured.filename) images.add(featured.filename);
+      fs.writeFileSync(path.join(blogsDir, `${slug}.html`), generateBlogPage(blog, slug, featured));
+      articles.push({
+        slug,
+        title: blog.title,
+        description: stripHtml(blog.excerpt).slice(0, 155),
+        lastmod: isoDate(blog.updated_at || blog.published_at || blog.created_at),
+      });
+    }
+
+    for (const file of fs.readdirSync(blogsDir)) {
+      if (file.endsWith('.html') && !slugs.has(file.slice(0, -5))) fs.unlinkSync(path.join(blogsDir, file));
+    }
+    for (const file of fs.readdirSync(mediaDir)) {
+      if (file.endsWith('.webp') && !images.has(file)) fs.unlinkSync(path.join(mediaDir, file));
+    }
+    fs.writeFileSync(manifestPath, JSON.stringify({ articles, slugs: [...slugs] }, null, 2) + '\n');
+    log(`Generated ${articles.length} static blog(s) from ${(data || []).length} published records.`);
+  }
+
+  updateBlogIndex(articles);
+  fs.writeFileSync(path.join(ROOT, 'sitemap.xml'), generateSitemap(articles));
+  fs.writeFileSync(path.join(ROOT, 'llms.txt'), generateLlmsTxt(articles));
+}
+
+module.exports = main;
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('[blog-gen] Static blog generation failed:', err.message);
+    process.exitCode = 1;
+  });
+}

@@ -323,8 +323,8 @@ document.addEventListener('DOMContentLoaded', () => {
    * Init swiper slider with 3 slides at once in desktop view
    */
   const slides3 = document.querySelector('.slides-3');
-  if (typeof Swiper !== 'undefined' && slides3) {
-    new Swiper('.slides-3', {
+  if (slides3) {
+    const initReviews = () => new Swiper(slides3, {
       speed: 600,
       loop: true,
       autoplay: {
@@ -356,6 +356,26 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }
     });
+    if (typeof Swiper !== 'undefined') {
+      initReviews();
+    } else if (slides3.dataset.swiperSrc) {
+      const loadSwiper = () => {
+        const script = document.createElement('script');
+        script.src = slides3.dataset.swiperSrc;
+        script.addEventListener('load', initReviews, { once: true });
+        document.head.appendChild(script);
+      };
+      if ('IntersectionObserver' in window) {
+        const observer = new IntersectionObserver(([entry]) => {
+          if (!entry.isIntersecting) return;
+          observer.disconnect();
+          loadSwiper();
+        }, { rootMargin: '400px 0px' });
+        observer.observe(slides3);
+      } else {
+        loadSwiper();
+      }
+    }
   }
 
   /**
